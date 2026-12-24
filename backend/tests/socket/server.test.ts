@@ -12,12 +12,15 @@ import { createGameServer } from '../../src/socket/server.js'
 
 type Client = Socket<ServerToClientEvents, ClientToServerEvents>
 let server: ReturnType<typeof createGameServer>
+let rooms: RoomManager
 let url: string
 const clients = new Set<Client>()
+const clientOrigin = 'http://localhost:5174'
 
 beforeEach(async () => {
     // 招待コードは英字を含む値、宣言者は先頭に固定する。
-    server = createGameServer({ rooms: new RoomManager((limit) => (limit > 6 ? 35 : 0)) })
+    rooms = new RoomManager((limit) => (limit > 6 ? 35 : 0))
+    server = createGameServer({ rooms, clientOrigin })
     await new Promise<void>((resolve, reject) => {
         server.http.once('error', reject)
         server.http.listen(0, '127.0.0.1', resolve)
@@ -29,14 +32,16 @@ beforeEach(async () => {
 
 afterEach(async () => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
     for (const client of clients) client.disconnect()
     clients.clear()
     await server.close()
 })
 
-async function connect() {
+async function connect(transport: 'websocket' | 'polling' = 'websocket', origin?: string) {
     const socket: Client = io(url, {
-        transports: ['websocket'],
+        transports: [transport],
+        extraHeaders: origin ? { Origin: origin } : {},
         forceNew: true,
         reconnection: false,
         ackTimeout: 2000,
@@ -456,6 +461,44 @@ describe('待機中と終了後の席の保持', () => {
 })
 
 describe('接続と参加者の対応付け', () => {
+    it.each(['websocket', 'polling'] as const)(
+        '%s で指定した接続元だけを許可する',
+        async (transport) => {
+            await expect(connect(transport, 'http://localhost:5173')).rejects.toThrow(
+                /websocket error|xhr poll error/,
+            )
+            const { socket } = await connect(transport, clientOrigin)
+            const session = accepted(await socket.emitWithAck('room:create', { name: '明' }))
+            expect(session.playerId).not.toBe(socket.id)
+        },
+    )
+
+    it('同じ接続の退出と新規作成を受信順に処理し、元のルームからの配信を止める', async () => {
+        const host = await enter('明')
+        const { code } = host.latest()
+        const guest = await connect('polling')
+        const first = accepted(await guest.socket.emitWithAck('room:join', { code, name: '文' }))
+
+        // 先行する送信中に次の2操作を送り、同じpollingリクエストにまとめる。
+        const [denied, left, created] = await Promise.all([
+            guest.socket.emitWithAck('game:start'),
+            guest.socket.emitWithAck('room:leave'),
+            guest.socket.emitWithAck('room:create', { name: '文' }),
+        ])
+        expect(denied).toEqual({ ok: false, error: 'NOT_HOST' })
+        expect(left).toStrictEqual({ ok: true })
+        expect(accepted(created).playerId).not.toBe(first.playerId)
+        const nextRoom = guest.latest()
+        expect(nextRoom.code).not.toBe(code)
+        await enter('千夏', code)
+        expect(await host.socket.emitWithAck('game:start')).toStrictEqual({ ok: true })
+        expect(await guest.socket.emitWithAck('game:start')).toEqual({
+            ok: false,
+            error: 'NOT_ENOUGH_PLAYERS',
+        })
+        expect(guest.states.map((room) => room.code)).toEqual([code, nextRoom.code])
+    })
+
     it('招待コードで参加し、待機中の退出でホストを引き継ぎ、退出者の配信と権限を止める', async () => {
         const host = await enter('明')
         const { code } = host.latest()
@@ -538,9 +581,142 @@ describe('接続と参加者の対応付け', () => {
         expect(outsider.states).toHaveLength(0)
         expect(guest.latest().game).toStrictEqual(game)
     })
+
+    it('内部例外の詳細を応答に含めず、同じ接続で次の操作を処理する', async () => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const { host, guest, game } = await startDuel()
+        const request = input(game.id, 1, declaration)
+        vi.spyOn(rooms, 'submitAction').mockImplementationOnce(() => {
+            throw new Error(`内部例外 ${host.sessionToken}`)
+        })
+        const count = host.states.length
+        expect(await host.socket.emitWithAck('game:submit', request)).toStrictEqual({
+            ok: false,
+            error: 'INTERNAL_ERROR',
+        })
+        expect(log).toHaveBeenCalledTimes(1)
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('game:submit'))
+        expect(log.mock.calls[0]?.[0]).not.toContain(host.sessionToken)
+        expect(host.states).toHaveLength(count)
+        const submitted = guest.next()
+        expect(await host.socket.emitWithAck('game:submit', request)).toStrictEqual({ ok: true })
+        expect((await submitted).game).toStrictEqual({
+            ...game,
+            turn: { ...game.turn, submittedPlayerIds: [host.playerId] },
+        })
+    })
 })
 
 describe('ルームごとの配信とターン進行', () => {
+    it('不正な選択を確定・配信せず、同じターンで正しい宣言を受け付ける', async () => {
+        const { host, guest, game } = await startDuel()
+        const request = input(game.id, 1, declaration)
+        const count = host.states.length
+        const cases = [
+            [null, 'INVALID_ACTION'],
+            [[], 'INVALID_ACTION'],
+            [{ ...declaration, playerId: guest.playerId }, 'INVALID_ACTION'],
+            [{ ...declaration, thumbs: '2' }, 'INVALID_THUMBS'],
+            [{ ...declaration, prediction: -1 }, 'INVALID_PREDICTION'],
+            [{ ...declaration, prediction: 4.5 }, 'INVALID_PREDICTION'],
+            [{ ...declaration, prediction: 5 }, 'INVALID_PREDICTION'],
+        ] as const
+        for (const [action, error] of cases) {
+            // @ts-expect-error 共有型を経由しない入力も通信先で検証する
+            const reply = await host.socket.emitWithAck('game:submit', { ...request, action })
+            expect(reply).toStrictEqual({ ok: false, error })
+        }
+        expect(host.states).toHaveLength(count)
+        const submitted = guest.next()
+        expect(await host.socket.emitWithAck('game:submit', request)).toStrictEqual({ ok: true })
+        expect((await submitted).game).toStrictEqual({
+            ...game,
+            turn: { ...game.turn, submittedPlayerIds: [host.playerId] },
+        })
+    })
+
+    it('3人対戦で勝ち抜けた人も確定状況と最終結果を観戦し、全員で再戦できる', async () => {
+        const host = await enter('明')
+        const { code } = host.latest()
+        const guest = await enter('文', code)
+        const third = await enter('千夏', code)
+        expect(await host.socket.emitWithAck('game:start')).toStrictEqual({ ok: true })
+        const initial = host.latest()
+        expect.assert(initial.phase === 'playing')
+        const gameId = initial.game.id
+        const players = [host, guest, third]
+
+        // 全員0本で4回正解し、最初の宣言者であるホストが勝ち抜ける。
+        for (const [index, declarer] of [host, guest, third, host].entries()) {
+            for (const player of players) {
+                const action: PlayerAction =
+                    player === declarer
+                        ? { type: 'declare', thumbs: 0, prediction: 0 }
+                        : { type: 'normal', thumbs: 0 }
+                const request = input(gameId, index + 1, action)
+                expect(await player.socket.emitWithAck('game:submit', request)).toEqual({
+                    ok: true,
+                })
+            }
+        }
+        const last = input(gameId, 5, normal)
+        expect(await host.socket.emitWithAck('game:submit', last)).toEqual({
+            ok: false,
+            error: 'PLAYER_ALREADY_FINISHED',
+        })
+        const spectator = host.latest()
+        expect.assert(spectator.phase === 'playing')
+        expect(spectator.game.lastResult?.finishedPlayerId).toBe(host.playerId)
+        const submitted = host.next()
+        const declare = input(gameId, 5, { type: 'declare', thumbs: 1, prediction: 2 })
+        expect(await guest.socket.emitWithAck('game:submit', declare)).toEqual({ ok: true })
+        expect(await submitted).toStrictEqual({
+            ...spectator,
+            game: {
+                ...spectator.game,
+                turn: {
+                    turnNumber: 5,
+                    declarerId: guest.playerId,
+                    submittedPlayerIds: [guest.playerId],
+                },
+            },
+        })
+        const finished = host.next()
+        expect(await third.socket.emitWithAck('game:submit', last)).toEqual({ ok: true })
+        expect(await finished).toStrictEqual(third.latest())
+        expect(host.latest().game).toMatchObject({
+            phase: 'finished',
+            loserId: third.playerId,
+            lastResult: {
+                turnNumber: 5,
+                prediction: 2,
+                totalThumbs: 2,
+                finishedPlayerId: guest.playerId,
+            },
+        })
+        expect(await third.socket.emitWithAck('game:submit', last)).toEqual({
+            ok: false,
+            error: 'GAME_ALREADY_FINISHED',
+        })
+        const replay = third.next()
+        expect(await host.socket.emitWithAck('game:rematch')).toStrictEqual({ ok: true })
+        const newGameId = (await replay).game?.id
+        expect(newGameId).not.toBe(gameId)
+        expect(host.latest()).toStrictEqual({
+            ...initial,
+            game: { ...initial.game, id: newGameId },
+        })
+        expect(await guest.socket.emitWithAck('game:submit', last)).toEqual({
+            ok: false,
+            error: 'INVALID_GAME',
+        })
+        for (const player of [guest, third]) {
+            expect(player.states.filter((room) => room.game)).toStrictEqual(
+                host.states.filter((room) => room.game),
+            )
+        }
+    })
+
     it('本人を含む全員に公開項目だけを配信し、別ルームには送信しない', async () => {
         const { host, guest, game, code } = await startDuel()
         const other = await startDuel()
