@@ -1,106 +1,161 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { client } from './client'
+import { Match } from './Match'
 import './App.css'
 
-function App() {
-    const [count, setCount] = useState(0)
-
+function Home({ disabled }: { disabled: boolean }) {
+    const [name, setName] = useState('')
+    const [code, setCode] = useState('')
     return (
         <>
-            <section id="center">
-                <div className="hero">
-                    <img src={heroImg} className="base" width="170" height="179" alt="" />
-                    <img src={reactLogo} className="framework" alt="React logo" />
-                    <img src={viteLogo} className="vite" alt="Vite logo" />
-                </div>
-                <div>
-                    <h1>Get started</h1>
-                    <p>
-                        Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-                    </p>
-                </div>
+            <h1>指スマ</h1>
+            <p>親指の合計を当てよう！　2〜6人用</p>
+            <section>
+                <label>
+                    プレイヤー名
+                    <input
+                        placeholder="名前を入力"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                    />
+                </label>
                 <button
-                    type="button"
-                    className="counter"
-                    onClick={() => setCount((count) => count + 1)}
+                    disabled={disabled || !name.trim()}
+                    onClick={() => client.create(name.trim())}
                 >
-                    Count is {count}
+                    ルームを作成
+                </button>
+                <hr />
+                <label>
+                    招待コード
+                    <input
+                        placeholder="英数字6文字"
+                        autoCapitalize="characters"
+                        value={code}
+                        onChange={(e) => setCode(e.target.value)}
+                    />
+                </label>
+                <button
+                    className="secondary"
+                    disabled={disabled || !name.trim() || !code.trim()}
+                    onClick={() => client.join(name.trim(), code.trim())}
+                >
+                    ルームに参加
                 </button>
             </section>
-
-            <div className="ticks"></div>
-
-            <section id="next-steps">
-                <div id="docs">
-                    <svg className="icon" role="presentation" aria-hidden="true">
-                        <use href="/icons.svg#documentation-icon"></use>
-                    </svg>
-                    <h2>Documentation</h2>
-                    <p>Your questions, answered</p>
-                    <ul>
-                        <li>
-                            <a href="https://vite.dev/" target="_blank">
-                                <img className="logo" src={viteLogo} alt="" />
-                                Explore Vite
-                            </a>
-                        </li>
-                        <li>
-                            <a href="https://react.dev/" target="_blank">
-                                <img className="button-icon" src={reactLogo} alt="" />
-                                Learn more
-                            </a>
-                        </li>
-                    </ul>
-                </div>
-                <div id="social">
-                    <svg className="icon" role="presentation" aria-hidden="true">
-                        <use href="/icons.svg#social-icon"></use>
-                    </svg>
-                    <h2>Connect with us</h2>
-                    <p>Join the Vite community</p>
-                    <ul>
-                        <li>
-                            <a href="https://github.com/vitejs/vite" target="_blank">
-                                <svg className="button-icon" role="presentation" aria-hidden="true">
-                                    <use href="/icons.svg#github-icon"></use>
-                                </svg>
-                                GitHub
-                            </a>
-                        </li>
-                        <li>
-                            <a href="https://chat.vite.dev/" target="_blank">
-                                <svg className="button-icon" role="presentation" aria-hidden="true">
-                                    <use href="/icons.svg#discord-icon"></use>
-                                </svg>
-                                Discord
-                            </a>
-                        </li>
-                        <li>
-                            <a href="https://x.com/vite_js" target="_blank">
-                                <svg className="button-icon" role="presentation" aria-hidden="true">
-                                    <use href="/icons.svg#x-icon"></use>
-                                </svg>
-                                X.com
-                            </a>
-                        </li>
-                        <li>
-                            <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                                <svg className="button-icon" role="presentation" aria-hidden="true">
-                                    <use href="/icons.svg#bluesky-icon"></use>
-                                </svg>
-                                Bluesky
-                            </a>
-                        </li>
-                    </ul>
-                </div>
-            </section>
-
-            <div className="ticks"></div>
-            <section id="spacer"></section>
         </>
     )
 }
 
-export default App
+function Invite({ code }: { code: string }) {
+    const [message, setMessage] = useState('コピー')
+    return (
+        <section>
+            招待コード
+            <h2>
+                <code>{code}</code>
+            </h2>
+            <button
+                className="secondary"
+                onClick={async () => {
+                    try {
+                        await navigator.clipboard.writeText(code)
+                        setMessage('コピーしました')
+                    } catch {
+                        setMessage('コードを長押ししてコピーしてください')
+                    }
+                }}
+            >
+                {message}
+            </button>
+        </section>
+    )
+}
+
+function Pause({ deadline }: { deadline: number }) {
+    const [now, setNow] = useState(Date.now)
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 500)
+        return () => clearInterval(timer)
+    }, [])
+    return (
+        <aside>
+            一時停止中 · 復帰期限まであと {Math.max(0, Math.ceil((deadline - now) / 1000))} 秒
+        </aside>
+    )
+}
+
+export default function App() {
+    const { connected, busy, error, room, id } = useSyncExternalStore(
+        client.subscribe,
+        client.getSnapshot,
+    )
+    const disabled = !connected || busy
+    const host = room?.hostId === id
+    return (
+        <main>
+            <header>
+                YUBISUMA <span>{connected ? (busy ? '送信中…' : '● 接続中') : '再接続中…'}</span>
+            </header>
+            {error && <aside role="alert">{error}</aside>}
+            {room?.pause && <Pause deadline={room.pause.deadline} />}
+            {!room || !id ? (
+                <Home disabled={disabled} />
+            ) : (
+                <>
+                    {room.pause &&
+                        room.players
+                            .filter((p) => room.pause?.disconnectedPlayerIds.includes(p.id))
+                            .map((p) => <aside key={p.id}>{p.name} が切断中</aside>)}
+                    {room.phase === 'waiting' ? (
+                        <>
+                            <Invite code={room.code} />
+                            <section>
+                                <h2>参加者　{room.players.length} / 6</h2>
+                                {room.players.map((p) => (
+                                    <div className="row" key={p.id}>
+                                        <strong>
+                                            {p.name}
+                                            {p.id === id && '（自分）'}
+                                        </strong>
+                                        {p.id === room.hostId && <b>ホスト</b>}
+                                    </div>
+                                ))}
+                                {host ? (
+                                    <button
+                                        disabled={
+                                            disabled ||
+                                            !!room.pause ||
+                                            room.players.length < 2 ||
+                                            room.players.length > 6
+                                        }
+                                        onClick={() => client.command('game:start')}
+                                    >
+                                        ゲーム開始
+                                    </button>
+                                ) : (
+                                    <p>ホストの開始を待っています</p>
+                                )}
+                                <button
+                                    className="secondary"
+                                    disabled={disabled}
+                                    onClick={() => client.command('room:leave')}
+                                >
+                                    退出
+                                </button>
+                            </section>
+                        </>
+                    ) : (
+                        <Match
+                            key={room.game.id}
+                            game={room.game}
+                            id={id}
+                            host={host}
+                            disabled={disabled || !!room.pause}
+                        />
+                    )}
+                </>
+            )}
+        </main>
+    )
+}
