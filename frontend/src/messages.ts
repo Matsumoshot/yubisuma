@@ -12,6 +12,7 @@ export const messages: Record<CommandError['error'], string> = {
     GAME_NOT_STARTED: 'まだ対戦が始まっていません',
     GAME_NOT_FINISHED: '対戦終了後に再戦できます',
     NOT_IN_ROOM: '入室し直してください',
+    SESSION_ACTIVE: '前の接続が切れるのを待っています',
     INVALID_SESSION: '復帰期限が過ぎたか、セッションが無効です',
     GAME_PAUSED: '切断中の人の復帰をお待ちください',
     GAME_ALREADY_FINISHED: '対戦は終了しました',

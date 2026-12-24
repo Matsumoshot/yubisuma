@@ -1,6 +1,6 @@
 # 指スマ
 
-Phase 7 では 2〜6 人がブラウザから招待コードで集まり、対戦、観戦、再戦できる。ルールは[ゲーム仕様](docs/game-spec.md)、通信と画面構成は[設計書](docs/architecture.md)を参照。
+2〜6 人がブラウザから招待コードで集まり、対戦、観戦、再戦できる。ルールは[ゲーム仕様](docs/game-spec.md)、通信と画面構成は[設計書](docs/architecture.md)を参照。
 
 ## ローカル対戦
 
@@ -30,6 +30,10 @@ npm run dev
 
 両パッケージで `npm test`、`npm run format:check`、`npm run lint`、`npm run typecheck`、`npm run build` を実行する。
 両方の npm ci 後、frontend で `npx playwright install chromium`、`npm run e2e` を実行する。既定ポートでサーバーを自動起動または再利用する。既存の Chromium は CHROMIUM_PATH、画面保存先は SHOTS で指定できる。
+
+### Phase 8 の対戦検証
+
+[検証手順と実機チェック項目](docs/phase8.md) に、2〜6人の対戦、複数ルーム、通信断、復帰応答の欠落、期限切れの確認方法をまとめた。新しい画面は復帰時に `session:prepare` を使うため、バックエンドを先に更新してから画面を更新する。
 
 ## 画面例（幅360px）
 

@@ -57,6 +57,8 @@ export function createGameServer({
         },
     })
     const pending = new PendingSessions()
+    // 回線の切り替えで旧接続の切断検知が遅れている間は、席を渡さずに再試行を促す。
+    const activeTokens = new Set<string>()
     let closing = false
 
     function publish(room: RoomView | null) {
@@ -97,6 +99,7 @@ export function createGameServer({
 
     io.on('connection', (socket) => {
         let session: Session | undefined
+        let prepared: { previous: string; next: Session } | undefined
 
         // 標準のメモリアダプターを使い、次のイベントを扱う前に検証・更新・配信を終える。
         function onCommand(
@@ -112,8 +115,10 @@ export function createGameServer({
             })
         }
 
-        function bind(room: RoomView, playerId: PlayerId): SessionReply {
-            session = issueSession(room.code, playerId)
+        function bind(room: RoomView, playerId: PlayerId, next?: Session): SessionReply {
+            session = next ?? issueSession(room.code, playerId)
+            activeTokens.add(session.sessionToken)
+            prepared = undefined
             socket.join(channel(room.code))
             publish(room)
             return { ok: true, playerId, sessionToken: session.sessionToken }
@@ -136,6 +141,19 @@ export function createGameServer({
             if (!hasStrings(request, 'code', 'name')) return invalidRequest
             return enter(request.name, request.code)
         })
+        // 予約はこの接続だけで保持する。期限の延長、ルームへの参加、旧トークンの
+        // 消費は行わず、実際の復帰時にもう一度本人と期限を検証する。
+        onCommand('session:prepare', 1, (request) => {
+            if (!hasStrings(request, 'sessionToken')) return invalidRequest
+            if (session) return { ok: false, error: 'ALREADY_JOINED' }
+            if (activeTokens.has(request.sessionToken))
+                return { ok: false, error: 'SESSION_ACTIVE' }
+            const entry = pending.find(request.sessionToken)
+            if (!entry || entry.deadline <= Date.now()) return invalidSession
+            const next = issueSession(entry.code, entry.playerId)
+            prepared = { previous: entry.sessionToken, next }
+            return { ok: true, playerId: next.playerId, sessionToken: next.sessionToken }
+        })
         onCommand('session:resume', 1, (request) => {
             if (!hasStrings(request, 'sessionToken')) return invalidRequest
             const entry = pending.find(request.sessionToken)
@@ -147,7 +165,8 @@ export function createGameServer({
             const result = rooms.getRoom(code, playerId)
             if (!result.ok) return invalidSession
             pending.remove(entry)
-            return bind(result.room, playerId)
+            const next = prepared?.previous === entry.sessionToken ? prepared.next : undefined
+            return bind(result.room, playerId, next)
         })
 
         function onMemberCommand(
@@ -165,6 +184,7 @@ export function createGameServer({
                 if (!result.ok) return result
                 if (event === 'room:leave') {
                     socket.leave(channel(code))
+                    activeTokens.delete(session.sessionToken)
                     session = undefined
                 }
                 publish(result.room)
@@ -179,6 +199,7 @@ export function createGameServer({
         socket.on('disconnect', () => {
             const current = session
             if (!current || closing) return
+            activeTokens.delete(current.sessionToken)
             safely('disconnect', () => disconnect(current))
         })
     })
@@ -187,6 +208,7 @@ export function createGameServer({
         http,
         async close() {
             closing = true
+            activeTokens.clear()
             pending.close()
             await io.close()
         },

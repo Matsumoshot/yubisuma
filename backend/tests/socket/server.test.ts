@@ -210,6 +210,71 @@ describe('対戦中の切断と復帰', () => {
         )
     })
 
+    it('準備だけでは席を移さず、復帰を確定した接続の新トークンだけが次回有効になる', async () => {
+        const { host, guest } = await startDuel()
+        const first = await connect()
+        const second = await connect()
+        const token = { sessionToken: guest.sessionToken }
+        expect(await first.socket.emitWithAck('session:prepare', token)).toEqual({
+            ok: false,
+            error: 'SESSION_ACTIVE',
+        })
+        const paused = host.next()
+        guest.socket.disconnect()
+        const before = await paused
+        const a = accepted(await first.socket.emitWithAck('session:prepare', token))
+        const b = accepted(await second.socket.emitWithAck('session:prepare', token))
+        expect(a.sessionToken).not.toBe(b.sessionToken)
+        expect(b.sessionToken).not.toBe(guest.sessionToken)
+        expect(
+            await first.socket.emitWithAck('session:resume', { sessionToken: b.sessionToken }),
+        ).toEqual(invalidSession)
+        expect(await first.socket.emitWithAck('game:start')).toEqual({
+            ok: false,
+            error: 'NOT_IN_ROOM',
+        })
+        expect(host.latest()).toEqual(before)
+        expect(second.states).toHaveLength(0)
+        const resumed = host.next()
+        expect(await second.socket.emitWithAck('session:resume', token)).toEqual(b)
+        expect((await resumed).pause).toBeNull()
+        const stopped = host.next()
+        second.socket.disconnect()
+        await stopped
+        for (const sessionToken of [a.sessionToken, guest.sessionToken]) {
+            expect(await first.socket.emitWithAck('session:resume', { sessionToken })).toEqual(
+                invalidSession,
+            )
+        }
+        expect(first.states).toHaveLength(0)
+        const returned = accepted(
+            await first.socket.emitWithAck('session:resume', { sessionToken: b.sessionToken }),
+        )
+        expect(returned.playerId).toBe(guest.playerId)
+        expect(returned.sessionToken).not.toBe(b.sessionToken)
+        expect(JSON.stringify(host.states)).not.toMatch(/sessionToken/)
+    })
+
+    it('復帰準備で60秒の期限を延長せず、期限後は予約済みの接続でも復帰できない', async () => {
+        const { host, guest } = await startDuel()
+        const other = await connect()
+        const token = { sessionToken: guest.sessionToken }
+        useReconnectClock()
+        const paused = host.next()
+        guest.socket.disconnect()
+        await paused
+        vi.advanceTimersByTime(59_999)
+        const next = accepted(await other.socket.emitWithAck('session:prepare', token))
+        const expired = host.next()
+        vi.advanceTimersByTime(1)
+        expect((await expired).phase).toBe('waiting')
+        expect(await other.socket.emitWithAck('session:prepare', token)).toEqual(invalidSession)
+        expect(await other.socket.emitWithAck('session:resume', token)).toEqual(invalidSession)
+        expect(
+            await other.socket.emitWithAck('session:resume', { sessionToken: next.sessionToken }),
+        ).toEqual(invalidSession)
+    })
+
     it('同じトークンで同時に復帰できるのは1接続だけ', async () => {
         const { host, guest } = await startDuel()
         const clients = await Promise.all([connect(), connect()])

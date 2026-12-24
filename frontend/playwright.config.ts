@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test'
 export default defineConfig({
-    testMatch: '**/battle.e2e.ts',
+    testMatch: '**/*.e2e.ts',
     timeout: 90000,
     use: {
         baseURL: 'http://localhost:5173',

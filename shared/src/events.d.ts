@@ -27,6 +27,7 @@ export interface CommandError {
         | RoomErrorCode
         | 'NOT_IN_ROOM'
         | 'INVALID_SESSION'
+        | 'SESSION_ACTIVE'
         | 'GAME_PAUSED'
         | 'INTERNAL_ERROR'
 }
@@ -48,6 +49,8 @@ export interface ClientToServerEvents {
     'game:start': (ack: Acknowledge) => void
     'game:submit': (request: SubmitActionRequest, ack: Acknowledge) => void
     'game:rematch': (ack: Acknowledge) => void
+    /** 復帰成功時の新トークンを本人にだけ先に渡す。この時点では席を移さない。 */
+    'session:prepare': (request: ResumeSessionRequest, ack: AcknowledgeSession) => void
     'session:resume': (request: ResumeSessionRequest, ack: AcknowledgeSession) => void
 }
 

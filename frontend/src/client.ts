@@ -30,6 +30,7 @@ export function createClient(socket: Connection) {
     }
     let notify = () => {}
     let generation = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
     function update(patch: Partial<State>) {
         state = { ...state, ...patch }
         notify()
@@ -44,8 +45,25 @@ export function createClient(socket: Connection) {
         }
     }
 
-    type Ack = (error: Error | null, result: SessionReply | CommandReply) => void
-    function send(emit: (ack: Ack) => void, leave = false) {
+    type Response = SessionReply | CommandReply
+    type Ack = (error: Error | null, result: Response) => void
+    function handleReply(result: Response, leave = false) {
+        if (!result.ok) {
+            if (result.error === 'INVALID_SESSION' || result.error === 'NOT_IN_ROOM') {
+                save(null)
+                update({ room: null, id: null })
+            }
+            update({ error: messages[result.error] })
+        } else if ('sessionToken' in result) {
+            save(result.sessionToken)
+            update({ id: result.playerId })
+        } else if (leave) {
+            save(null)
+            update({ room: null, id: null })
+        }
+    }
+
+    function send(emit: (ack: Ack) => void, done: (result: Response) => void = handleReply) {
         if (!socket.connected || state.busy) return
         const request = ++generation
         update({ busy: true, error: '' })
@@ -57,28 +75,53 @@ export function createClient(socket: Connection) {
                 socket.disconnect().connect()
                 return
             }
-            if (!result.ok) {
-                if (result.error === 'INVALID_SESSION' || result.error === 'NOT_IN_ROOM') {
-                    save(null)
-                    update({ room: null, id: null })
-                }
-                update({ error: messages[result.error] })
-            } else if ('sessionToken' in result) {
-                save(result.sessionToken)
-                update({ id: result.playerId })
-            } else if (leave) {
-                save(null)
-                update({ room: null, id: null })
-            }
+            done(result)
         })
+    }
+
+    // Socket.IO の既定の死活監視（25秒 + 20秒）を待てるようにする。
+    function prepare(sessionToken: string, previous?: string, waitUntil = Date.now() + 50_000) {
+        send(
+            (ack) => socket.timeout(8000).emit('session:prepare', { sessionToken }, ack),
+            (result) => {
+                if (!result.ok && result.error === 'SESSION_ACTIVE') {
+                    if (Date.now() >= waitUntil) {
+                        save(null)
+                        update({
+                            room: null,
+                            id: null,
+                            error: '前の接続が続いています。元の画面を確認してください',
+                        })
+                        return
+                    }
+                    update({ busy: true, error: messages.SESSION_ACTIVE })
+                    retry = setTimeout(() => {
+                        update({ busy: false })
+                        prepare(sessionToken, previous, waitUntil)
+                    }, 1000)
+                    return
+                }
+                if (!result.ok && result.error === 'INVALID_SESSION' && previous) {
+                    // 前回の復帰要求がサーバーに届いていなければ、元の席がまだ有効。
+                    prepare(previous, undefined, waitUntil)
+                    return
+                }
+                if (!result.ok || !('sessionToken' in result)) return handleReply(result)
+                // Base64URL に含まれない区切りで新旧を一度に保存。応答時に新しい方だけを残す。
+                save(result.sessionToken + '.' + sessionToken)
+                send((ack) => socket.timeout(8000).emit('session:resume', { sessionToken }, ack))
+            },
+        )
     }
     function connect() {
         update({ connected: true, error: state.error === connectionError ? '' : state.error })
-        const sessionToken = token
-        if (sessionToken)
-            send((ack) => socket.timeout(8000).emit('session:resume', { sessionToken }, ack))
+        if (token) {
+            const [current, previous] = token.split('.', 2)
+            prepare(current, previous)
+        }
     }
     function disconnect() {
+        clearTimeout(retry)
         generation++
         update({ connected: false, busy: false })
     }
@@ -115,7 +158,10 @@ export function createClient(socket: Connection) {
         join: (name: string, code: string) =>
             send((ack) => socket.timeout(8000).emit('room:join', { name, code }, ack)),
         command: (event: 'room:leave' | 'game:start' | 'game:rematch') =>
-            send((ack) => socket.timeout(8000).emit(event, ack), event === 'room:leave'),
+            send(
+                (ack) => socket.timeout(8000).emit(event, ack),
+                (reply) => handleReply(reply, event === 'room:leave'),
+            ),
         submit: (request: SubmitActionRequest) =>
             send((ack) => socket.timeout(8000).emit('game:submit', request, ack)),
     }
