@@ -166,6 +166,37 @@ describe('待機中の入退室と開始権限', () => {
 })
 
 describe('ルーム単位の対戦と再戦', () => {
+    it('切断時は対象の対戦と参加者を全員確認し、空になったルームを破棄する', () => {
+        const manager = new RoomManager(() => 0)
+        const room = startDuel(manager)
+        const { code, game } = room
+        for (const ids of [[], [host.id, 'unknown']]) {
+            expect(manager.removeDisconnectedPlayers(code, game.id, ids)).toEqual({
+                ok: false,
+                error: 'PLAYER_NOT_FOUND',
+            })
+        }
+        expect(manager.removeDisconnectedPlayers(code, null, [host.id])).toEqual({
+            ok: false,
+            error: 'INVALID_GAME',
+        })
+        expect(accepted(manager.getRoom(code, host.id))).toStrictEqual(room)
+        expect(manager.removeDisconnectedPlayers(code, game.id, [guest.id, host.id])).toStrictEqual(
+            {
+                ok: true,
+                room: null,
+            },
+        )
+        expect(manager.getRoom(code, host.id)).toEqual({ ok: false, error: 'ROOM_NOT_FOUND' })
+        const newer = startDuel(manager)
+        expect(newer.code).toBe(code)
+        expect(manager.removeDisconnectedPlayers(code, game.id, [host.id])).toEqual({
+            ok: false,
+            error: 'INVALID_GAME',
+        })
+        expect(accepted(manager.getRoom(code, host.id))).toStrictEqual(newer)
+    })
+
     it('開始後の入退室、二重開始、対戦中の再戦を拒否する', () => {
         const manager = new RoomManager()
         const room = startDuel(manager)

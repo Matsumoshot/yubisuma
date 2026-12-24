@@ -2,15 +2,15 @@
 
 [ゲーム仕様書](game-spec.md)に定めた2〜6人の対戦を、サーバーが進行する。ゲームの状態と勝敗を決める処理は、React・Socket.IO・Node.jsのAPIに依存しないTypeScriptの純粋関数として実装する。これにより、通信や画面を用意する前に、同じ入力で同じ対戦を再現できる。
 
-**Phase 6-A までの実装範囲**はゲームロジック、公開状態の生成、メモリ上のルーム管理とそのテスト。複数のルームで作成から対戦、終了、再戦まで進められる。Socket.IO通信はPhase 6-B、画面はPhase 7で扱う。
+**Phase 6-B までの実装範囲**はゲームロジック、公開状態の生成、メモリ上のルーム管理、Socket.IO通信、切断・復帰とそのテスト。複数のクライアントから、ルームの作成、対戦、終了、再戦まで進められる。画面はPhase 7で扱う。
 
 ## 1. 責務と依存関係
 
 | 層 | 責務 |
 | --- | --- |
 | React | 公開状態を描画し、選択を送る。ターン結果の表示時間も管理する |
-| Socket.IO | 送受信、接続管理、受信データの形式の検証を担う |
-| ルーム管理 | ルームコード、入室順、参加者の識別、抽選、ルームごとの最新状態と更新順序を管理する |
+| Socket.IO | イベントの検証、接続と参加者の対応付け、復帰期限、ルームごとの更新順序と配信を管理する |
+| ルーム管理 | ルームコード、入室順、所属と権限、抽選、ルームごとの最新状態を管理する |
 | ゲームロジック | 初期化、操作の検証、ターン解決、勝敗判定、公開状態の生成を担う |
 
 ルーム管理が現在の状態と操作をゲームロジックに渡し、成功時に返された新しい状態を保存する。ゲームロジックは接続や画面を参照せず、渡された状態も変更しない。保存先や配信方法を変えても、判定処理とそのテストを再利用できる。
@@ -20,10 +20,12 @@
 ```text
 shared/
 └── src/
-    ├── game.d.ts               ゲームの公開状態と共通の基本型
-    └── room.d.ts               招待コードとルームの公開状態
+    ├── game.d.ts               基本型、操作要求、エラーコード、ゲームの公開状態
+    ├── room.d.ts               招待コード、ルームの公開状態とエラーコード
+    └── events.d.ts             送受信イベント、個別応答、配信する公開状態
 backend/
 ├── src/
+│   ├── index.ts                HTTPサーバーの起動
 │   ├── game/
 │   │   ├── types.ts            サーバー内部の型
 │   │   ├── createGame.ts       ゲーム初期化
@@ -31,10 +33,13 @@ backend/
 │   │   ├── submitAction.ts     選択の受付と全員確定時の解決の呼び出し
 │   │   ├── resolveTurn.ts      集計、正誤判定、手の更新、宣言順と勝敗の決定
 │   │   └── createGameView.ts   内部状態から公開項目を抽出
-│   └── room/
-│       ├── types.ts            内部ルーム状態、操作結果、エラーコード
-│       ├── roomManager.ts      ルームの管理とゲームロジックの呼び出し
-│       └── startGame.ts        最初の宣言者の抽選と初期化の呼び出し
+│   ├── room/
+│   │   ├── types.ts            内部ルーム状態、操作結果
+│   │   ├── roomManager.ts      ルームの管理とゲームロジックの呼び出し
+│   │   └── startGame.ts        最初の宣言者の抽選と初期化の呼び出し
+│   └── socket/
+│       ├── server.ts           Socket.IOの受付、ルーム別の処理順、公開状態の配信
+│       └── sessions.ts         トークンの発行、切断中のセッション、復帰期限
 ├── tests/
 │   ├── game/
 │   │   ├── createGame.test.ts
@@ -43,9 +48,11 @@ backend/
 │   │   ├── resolveTurn.test.ts
 │   │   ├── createGameView.test.ts
 │   │   └── gameScenario.test.ts
-│   └── room/
-│       ├── roomManager.test.ts
-│       └── startGame.test.ts
+│   ├── room/
+│   │   ├── roomManager.test.ts
+│   │   └── startGame.test.ts
+│   └── socket/
+│       └── server.test.ts
 ├── package.json
 ├── package-lock.json
 ├── tsconfig.json
@@ -53,15 +60,7 @@ backend/
 └── .oxlintrc.json
 ```
 
-後続フェーズでは、実際に必要になった時点で次のファイルを追加する。
-
-| 配置予定 | 役割 |
-| --- | --- |
-| `backend/src/socket/handlers.ts`、`backend/src/index.ts` | 通信の受付とサーバー起動 |
-| `shared/src/events.ts` | 送受信するイベントの型 |
-| `frontend/src/components/`、`features/{game,room}/`、`hooks/`、`lib/socket.ts` | 表示、画面ごとの操作、通信クライアント |
-
-`backend/` と `frontend/` は独立したnpmパッケージとして管理する。[shared/src/game.d.ts](../shared/src/game.d.ts) は型宣言だけを持ち、`import type` で参照する。クライアントがサーバーの実装を読み込まずに公開型を利用でき、共有部分のJavaScriptビルドは不要になる。
+`backend/` と `frontend/` は独立したnpmパッケージとして管理する。[共有型](../shared/src/)は型宣言だけを持ち、`import type` で参照する。クライアントがサーバーの実装を読み込まずに利用でき、共有部分のJavaScriptビルドは不要になる。Phase 7で `frontend/src/` に通信クライアントと画面を追加する。
 
 ## 3. ルーム管理とゲーム開始
 
@@ -78,20 +77,19 @@ backend/
 | `startGame(code, playerId)` | 待機中のホストが2〜6人で開始する |
 | `submitAction(code, playerId, request)` | 所属を確認し、そのルームの最新状態で入力を処理する |
 | `rematch(code, playerId)` | 終了後のホストが同じメンバーと順番で、新しいゲームを開始する |
+| `removeDisconnectedPlayers(code, playingGameId, playerIds)` | 通信層からのみ呼び出し、進行中のゲームID（それ以外は `null`）と所属を確認する。対象者を一括で除き待機に戻す。空なら削除する |
 
 招待コードは `randomInt` で選んだ値を36進数の大文字6桁に変換する。使用中なら次の候補に進み、末尾の次は先頭に戻る。既存ルームを上書きせず、削除されたコードは再利用できる。対戦IDには開始・再戦のたびに新しいUUIDを発行し、古い入力を識別する。
 
-成功時は `{ ok: true, room }` を返す。最後の1人の退出時だけ `room` は `null`。それ以外は[RoomView](../shared/src/room.d.ts) とし、参加者のIDと名前をコピーする。`waiting` の `game` は `null`、`playing` と `finished` では `createGameView` で作成した公開状態だけを含める。未確定の入力を保持する内部オブジェクトは呼び出し側に渡さない。
+成功時は `{ ok: true, room }` を返す。空のルームを削除したときだけ `room` は `null`。それ以外は[RoomView](../shared/src/room.d.ts) とし、参加者のIDと名前をコピーする。`waiting` の `game` は `null`、`playing` と `finished` では `createGameView` で作成した公開状態だけを含める。未解決の選択を保持する内部オブジェクトは呼び出し側に渡さない。
 
 拒否時は `{ ok: false, error }` を返し、状態を変更しない。ルーム側で `ROOM_FULL`、`NOT_HOST`、`ROOM_NOT_WAITING` などを判定する。親指、予想、ゲームID、ターン番号などの検証はゲームロジックに委ね、そのエラーコードを引き継ぐ。
 
-### 状態の分離とPhase 6-Bとの境界
+### 状態の分離
 
 ルームの取得から検証、ゲームロジックの呼び出し、成功時の保存までを同期的に処理する。操作ごとに対象の招待コードで現在の状態を引き直し、そのルームの項目だけを更新する。複数のルームに同じターン番号があっても、別のゲームIDの操作は受け付けない。
 
-メモリ上のデータはプロセス終了時に失われる。複数プロセス間では共有しない。待機中の最後の退出で空のルームを削除し、対戦終了後は再戦用にルームを保持する。自動失効や切断時の処理は含めない。
-
-Phase 6-Bでは接続中のセッションからサーバーが本人のIDを特定し、ルーム管理に渡す。操作内容に含まれる自己申告のIDは使わない。配信先をそのルームに限定し、通信層とルーム管理を分ける。切断と再接続は引き続き仕様保留とする。
+ルーム、セッション、タイマー、更新待ちの処理は単一のNode.jsプロセスのメモリに保持する。複数プロセス間では共有せず、再起動時に失われる。`RoomManager` はソケットやトークンを保持しない。
 
 ### 初回と再戦の共通処理
 
@@ -101,6 +99,39 @@ Phase 6-Bでは接続中のセッションからサーバーが本人のIDを特
 4. 全員の残りの手を2本とし、第1ターンを開始する。`phase` は `playing`、`turn.actions` は空、`lastResult` は `null` とする。参加者ごとにIDと名前をコピーし、別の対戦やルーム側のデータと可変の参照を共有しない。
 
 抽選をゲームロジックの外に置くと、テストや対戦の再現時に初期宣言者を直接指定できる。ゲームIDの生成も呼び出し側で行う。
+
+### Phase 6-B の通信契約
+
+[イベント型](../shared/src/events.d.ts)はサーバー側で `Server<ClientToServerEvents, ServerToClientEvents>`、クライアント側で `Socket<ServerToClientEvents, ClientToServerEvents>` として使用する。[Socket.IOの型定義](https://socket.io/docs/v4/typescript/)に加え、[通信層](../backend/src/socket/server.ts)で受信引数を検証する。操作内容の検証は既存の `validateAction` に委ねる。
+
+| クライアントからのイベント | 応答関数の前に渡すデータ | 成功時の個別応答 |
+| --- | --- | --- |
+| `room:create` | `{ name }` | `SessionReply` |
+| `room:join` | `{ code, name }` | `SessionReply` |
+| `room:leave` | なし | `CommandReply` |
+| `game:start` | なし | `CommandReply` |
+| `game:submit` | `{ gameId, turnNumber, action }` | `CommandReply` |
+| `game:rematch` | なし | `CommandReply` |
+| `session:resume` | `{ sessionToken }` | `SessionReply` |
+
+全イベントで応答関数（ack）を必須とし、クライアントは `emitWithAck` を利用できる。応答先がない要求は処理しない。成功時の `CommandReply` は `{ ok: true }`、`SessionReply` は `{ ok: true, playerId, sessionToken }`。失敗時はどちらも `{ ok: false, error }` を要求元だけに返す。所属前の操作は `NOT_IN_ROOM`、二重参加は `ALREADY_JOINED`、無効な復帰は `INVALID_SESSION`、切断者がいる間のゲーム操作は `GAME_PAUSED`。その他はルーム・ゲームのエラーコードを使う。
+
+サーバーからの配信は `room:state` のみ。クライアントは作成・参加・復帰を要求する前に購読する。成功した更新ごとに、要求元への応答を返す前に、[Socket.IOのルーム](https://socket.io/docs/v4/rooms/) `room:<正規化した招待コード>` 内の全員へ最新の `RoomSnapshot` を送る。退出時は配信先から本人を先に外す。
+
+`RoomSnapshot` は `RoomView` に `pause` を加えたもの。全員が接続中なら `null`、切断者がいれば `{ disconnectedPlayerIds, deadline }` とする。`deadline` は次の期限のUnix時刻（ミリ秒）。`phase` は `waiting`、`playing`、`finished` のまま保つ。配信に `GameState`、`turn.actions`、ソケットID、トークン、タイマーを含めない。
+
+### 本人確認と再接続
+
+1. 作成・参加時に `randomUUID()` でプレイヤーIDを生成し、接続ごとにルームコード、本人のID、トークンを保持する。操作のたびにこの接続から本人と対象ルームを特定する。余分な `playerId` を含む要求は受け付けない。
+2. [セッション管理](../backend/src/socket/sessions.ts)で `randomBytes(32)` の乱数をBase64URLで符号化したトークンを発行する。[OWASPのセッション管理ガイド](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)を参考に、識別子と秘密情報を分ける。トークンは本人への応答に限定し、URLやログに残さない。外部公開時はHTTPS/WSSを使う。
+3. 切断を検知した時点で `PendingSessions` に登録し、各自60秒の期限を設定する。トークンで検索できるのは切断中の席だけ。再接続したクライアントは新しい接続で `session:resume` を送る。処理順が来た時点で有効性と所属を再確認し、古いトークンとタイマーを破棄する。同じIDで再び配信先に加え、最新の公開状態と新しいトークンを返す。クライアントは保存済みのトークンを更新する。
+4. [切断時のルール](game-spec.md#切断と再接続)に従い、待機中・終了後は期限切れの人だけを退出させる。終了後にメンバーが変わったら待機に戻す。対戦中は未復帰者がいる間、ゲームロジックに操作を渡さない。最初の期限切れで未復帰者をまとめて退出させ、対戦を破棄する。復帰または退出が確定した人のタイマーは解除する。
+
+### ルーム単位の更新順序
+
+新規作成は招待コードの採番から登録まで同期的に処理する。既存ルームでは、正規化した招待コードをキーとするキューに、参加、本人の操作、切断、復帰、期限処理をまとめる。キューを処理する際にサーバー時刻でも期限を確認する。これによりタイマーの発火が遅れた場合でも期限切れの復帰を拒否できる。
+
+標準のメモリアダプターを使い、検証、状態更新、配信を受信順に同期処理する。同じターンの入力が重なった場合も、次の操作は更新後の状態で検証される。処理を終えたキューは破棄する。別のルームの復帰待ちは他の対戦の進行を妨げない。
 
 ## 4. サーバー内部の型
 
@@ -154,7 +185,7 @@ Phase 6-Bでは接続中のセッションからサーバーが本人のIDを特
 
 ### 公開情報
 
-[createGameView(state)](../backend/src/game/createGameView.ts) は `GameState` を受け取り、[GameView](../shared/src/game.d.ts) を返す純粋関数。参加中の人と勝ち抜けた観戦者に同じ内容を公開する。通信層を追加するときはこの戻り値だけを対戦状態として配信し、`GameState` や `submitAction` の戻り値はサーバー内に留める。
+[createGameView(state)](../backend/src/game/createGameView.ts) は `GameState` を受け取り、[GameView](../shared/src/game.d.ts) を返す純粋関数。参加中の人と勝ち抜けた観戦者に同じ内容を公開する。通信層はこの戻り値だけを対戦状態として配信し、`GameState` や `submitAction` の戻り値はサーバー内に留める。
 
 サーバーと共有する基本型は `GameId`、`PlayerId`、`HandCount`、`ThumbCount`。公開用のプレイヤーと結果は内部型から独立して定義する。型を指定するだけでは実行時の余分なプロパティが残るため、公開する項目を明示して新しいオブジェクトや配列を作る。将来、手札などの内部情報を追加しても自動的に公開されることはない。
 
@@ -170,7 +201,7 @@ Phase 6-Bでは接続中のセッションからサーバーが本人のIDを特
 - **解決後**は `lastResult` で親指と予想を一斉に公開する。今回勝ち抜けた人の親指も含む。次のターンの選択中も直前の結果を維持する。初回や、結果の番号が現在以降の場合は `null` とする。
 - **終了時**は `phase` が `finished` になり、`loserId` と最終結果が入る。次の `turn` は存在しない。
 
-UIは結果の表示時間を独自に管理できる。切断時の挙動は[ゲーム仕様書の保留事項](game-spec.md#保留事項)に従い、今後決める。
+UIは結果の表示時間を独自に管理できる。復帰時も、最新の公開状態から選択済みかどうかと直前の結果を確認できる。
 
 ## 6. カードと特殊ルールの追加方針
 
@@ -193,6 +224,8 @@ npm run build
 
 Vitestでゲームロジックと抽選を分けてテストする。Oxlintはソースとテストを検査し、警告も失敗として扱う。TypeScriptの型チェックは両方を対象とし、ビルドは `src/` のみをNode.js向けESモジュールとして `dist/` に出力する。
 
+ビルド後に `backend/` で `npm start` を実行するとサーバーが起動する。待受ポートは `PORT`（既定値 `3000`）、ブラウザから許可する接続元は `CLIENT_ORIGIN`（既定値 `http://localhost:5173`）で指定する。OriginヘッダーのないNode.jsクライアントも接続できる。参加者の認証には上記のセッションを使用する。
+
 | 対象 | 主な検証項目 |
 | --- | --- |
 | 初期化 | 2〜6人の各人数、0・1・7人の拒否、ID重複、宣言者不在、全員2本、第1ターン、入力の不変性、対戦間の独立性 |
@@ -202,8 +235,10 @@ Vitestでゲームロジックと抽選を分けてテストする。Oxlintは�
 | 公開状態 | 予想・親指・提出順を変えた場合の公開JSONの一致、内部項目の除外、参照の独立性、直前の結果と現在の確定状況の分離、終了時の敗者 |
 | 対戦シナリオ | 2〜6人での開始から終了、入室順と異なる提出順、正解と不正解、勝ち抜け後の観戦、最終結果の公開 |
 | ルーム管理 | コードの衝突、参加上限、入退室、ホストの引き継ぎ、開始権限、未公開情報の保護、複数ルームの分離、再戦と旧入力の拒否 |
+| 通信 | 実クライアントでの作成から再戦、同時参加・同時入力、配信先の分離、ID詐称の拒否、未解決の選択とトークンの非公開 |
+| 復帰 | 60秒の境界、複数人の切断、復帰の競合、トークン更新、期限処理の遅延、待機・終了時の席の保持、中断後の再開 |
 
-[シナリオテスト](../backend/tests/game/gameScenario.test.ts)では `startGame` の抽選結果を固定し、各入力の前に公開状態を照合する。解決ごとに結果を検証し、最後に手が残る人と公開された敗者が一致することを確認する。同時送信時のルーム単位の処理順は通信を実装する段階で検証する。
+[シナリオテスト](../backend/tests/game/gameScenario.test.ts)では `startGame` の抽選結果を固定し、各入力の前に公開状態を照合する。解決ごとに結果を検証し、最後に手が残る人と公開された敗者が一致することを確認する。[通信の結合テスト](../backend/tests/socket/server.test.ts)ではテストごとに `127.0.0.1` の空きポートを使い、複数の `socket.io-client` を接続する。復帰期限の検証ではVitestで時刻とタイマーを進める。
 
 ## 8. 実装順序
 
@@ -215,7 +250,7 @@ Vitestでゲームロジックと抽選を分けてテストする。Oxlintは�
 | 4 | ターン解決、宣言順、勝敗判定 |
 | 5 | 公開状態の生成と対戦シナリオのテスト |
 | 6-A | メモリ上のルーム管理、ゲーム操作の受付、再戦 |
-| 6-B | Socket.IO通信、接続とプレイヤーの対応付け、ルームごとの配信 |
+| 6-B | Socket.IO通信、本人確認、ルームごとの更新順序と配信、切断・再接続、結合テスト |
 | 7 | Reactによる対戦画面 |
 | 8 | 複数端末でのオンライン対戦検証 |
 | 9 | カードと特殊ルールの追加 |

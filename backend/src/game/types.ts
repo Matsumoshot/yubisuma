@@ -1,6 +1,14 @@
-import type { GameId, HandCount, PlayerId, ThumbCount } from '../../../shared/src/game.js'
+import type {
+    ActionErrorCode,
+    GameId,
+    HandCount,
+    PlayerAction,
+    PlayerId,
+    ThumbCount,
+} from '../../../shared/src/game.js'
 
-export type { GameId, HandCount, PlayerId, ThumbCount }
+export type { ActionErrorCode, GameId, HandCount, PlayerAction, PlayerId, ThumbCount }
+export type { SubmitActionRequest } from '../../../shared/src/game.js'
 
 export interface Participant {
     readonly id: PlayerId
@@ -10,32 +18,6 @@ export interface Participant {
 export interface Player extends Participant {
     readonly remainingHands: HandCount
 }
-
-export type PlayerAction =
-    | { readonly type: 'normal'; readonly thumbs: ThumbCount }
-    | { readonly type: 'declare'; readonly thumbs: ThumbCount; readonly prediction: number }
-
-export interface SubmitActionRequest {
-    readonly gameId: GameId
-    readonly turnNumber: number
-    readonly action: PlayerAction
-}
-
-export type ActionErrorCode =
-    | 'GAME_ALREADY_FINISHED'
-    | 'INVALID_REQUEST'
-    | 'INVALID_GAME'
-    | 'INVALID_TURN'
-    | 'TURN_NOT_READY'
-    | 'TURN_ALREADY_RESOLVED'
-    | 'PLAYER_NOT_FOUND'
-    | 'PLAYER_ALREADY_FINISHED'
-    | 'ALREADY_SUBMITTED'
-    | 'INVALID_ACTION'
-    | 'INVALID_THUMBS'
-    | 'NOT_DECLARER'
-    | 'PREDICTION_REQUIRED'
-    | 'INVALID_PREDICTION'
 
 export interface ActionRejection {
     readonly ok: false

@@ -3,7 +3,7 @@ import type { RoomCode, RoomView } from '../../../shared/src/room.js'
 import { MAX_PLAYERS, MIN_PLAYERS } from '../game/createGame.js'
 import { createGameView } from '../game/createGameView.js'
 import { submitAction } from '../game/submitAction.js'
-import type { Participant, PlayerId } from '../game/types.js'
+import type { GameId, Participant, PlayerId } from '../game/types.js'
 import { startGame } from './startGame.js'
 import type { Room, RoomRejection, RoomResult } from './types.js'
 
@@ -112,14 +112,34 @@ export class RoomManager {
         const room = this.#memberRoom(code, playerId)
         if ('error' in room) return room
         if (room.game) return { ok: false, error: 'ROOM_NOT_WAITING' }
+        return this.#returnToWaiting(room, [playerId])
+    }
 
-        const players = room.players.filter((player) => player.id !== playerId)
+    // 通信層が切断を確定した場合だけ使う。古いタイマーで次の対戦を中断させない。
+    removeDisconnectedPlayers(
+        code: RoomCode,
+        playingGameId: GameId | null,
+        playerIds: readonly PlayerId[],
+    ): RoomResult<RoomView | null> {
+        const room = this.#findRoom(code)
+        if ('error' in room) return room
+        const currentGameId = room.game?.phase === 'playing' ? room.game.id : null
+        if (currentGameId !== playingGameId) return { ok: false, error: 'INVALID_GAME' }
+        const members = new Set(room.players.map((player) => player.id))
+        if (playerIds.length === 0 || playerIds.some((id) => !members.has(id))) {
+            return { ok: false, error: 'PLAYER_NOT_FOUND' }
+        }
+        return this.#returnToWaiting(room, playerIds)
+    }
+
+    #returnToWaiting(room: Room, removed: readonly PlayerId[]): RoomResult<RoomView | null> {
+        const players = room.players.filter((player) => !removed.includes(player.id))
         const first = players[0]
         if (!first) {
             this.#rooms.delete(room.code)
             return { ok: true, room: null }
         }
-        return this.#save({ ...room, hostId: first.id, players })
+        return this.#save({ ...room, hostId: first.id, players, game: null })
     }
 
     startGame(code: RoomCode, playerId: PlayerId): RoomResult {

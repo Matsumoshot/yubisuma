@@ -1,6 +1,19 @@
-import type { FinishedGameView, PlayerId, PlayingGameView } from './game.js'
+import type { ActionErrorCode, FinishedGameView, PlayerId, PlayingGameView } from './game.js'
 
 export type RoomCode = string
+
+export type RoomErrorCode =
+    | ActionErrorCode
+    | 'INVALID_ROOM_CODE'
+    | 'ROOM_NOT_FOUND'
+    | 'INVALID_PLAYER'
+    | 'ALREADY_JOINED'
+    | 'ROOM_FULL'
+    | 'ROOM_NOT_WAITING'
+    | 'NOT_HOST'
+    | 'NOT_ENOUGH_PLAYERS'
+    | 'GAME_NOT_STARTED'
+    | 'GAME_NOT_FINISHED'
 
 export interface RoomPlayer {
     readonly id: PlayerId
