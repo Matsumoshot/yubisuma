@@ -1,5 +1,8 @@
 import type { GameId, Participant, PlayerId, PlayingGameState } from './types.js'
 
+export const MIN_PLAYERS = 2
+export const MAX_PLAYERS = 6
+
 export interface CreateGameInput {
     readonly gameId: GameId
     readonly players: readonly Participant[]
@@ -11,8 +14,8 @@ export function createGame({
     players,
     firstDeclarerId,
 }: CreateGameInput): PlayingGameState {
-    if (players.length < 2 || players.length > 6) {
-        throw new RangeError('参加人数は2〜6人にしてください。')
+    if (players.length < MIN_PLAYERS || players.length > MAX_PLAYERS) {
+        throw new RangeError(`参加人数は${MIN_PLAYERS}〜${MAX_PLAYERS}人にしてください。`)
     }
 
     const playerIds = new Set(players.map(({ id }) => id))
