@@ -1,0 +1,20 @@
+{
+    "useTabs": false,
+    "tabWidth": 4,
+    "printWidth": 100,
+    "endOfLine": "lf",
+    "singleQuote": true,
+    "semi": false,
+    "sortPackageJson": false,
+    "ignorePatterns": [
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/dist-ssr/**",
+        "**/build/**",
+        "**/coverage/**",
+        "**/.vite/**",
+        "**/*.tsbuildinfo",
+        "**/package-lock.json",
+        "**/*.md"
+    ]
+}
