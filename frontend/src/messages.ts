@@ -1,5 +1,6 @@
 import type { CommandError } from '../../shared/src/events'
 export const messages: Record<CommandError['error'], string> = {
+    INTERNAL_ERROR: 'サーバーでエラーが発生しました。画面の状態を確認してください',
     INVALID_ROOM_CODE: '招待コードは半角英数字6文字です',
     ROOM_NOT_FOUND: 'ルームが見つかりません',
     INVALID_PLAYER: '名前を入力してください',

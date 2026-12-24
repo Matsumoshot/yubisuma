@@ -1,6 +1,18 @@
 import type { PlayerId, SubmitActionRequest } from './game.js'
 import type { RoomCode, RoomErrorCode, RoomView } from './room.js'
 
+export interface CreateRoomRequest {
+    readonly name: string
+}
+
+export interface JoinRoomRequest extends CreateRoomRequest {
+    readonly code: RoomCode
+}
+
+export interface ResumeSessionRequest {
+    readonly sessionToken: string
+}
+
 export type RoomSnapshot = RoomView & {
     readonly pause: {
         readonly disconnectedPlayerIds: readonly PlayerId[]
@@ -11,7 +23,12 @@ export type RoomSnapshot = RoomView & {
 
 export interface CommandError {
     readonly ok: false
-    readonly error: RoomErrorCode | 'NOT_IN_ROOM' | 'INVALID_SESSION' | 'GAME_PAUSED'
+    readonly error:
+        | RoomErrorCode
+        | 'NOT_IN_ROOM'
+        | 'INVALID_SESSION'
+        | 'GAME_PAUSED'
+        | 'INTERNAL_ERROR'
 }
 
 export type CommandReply = { readonly ok: true } | CommandError
@@ -21,20 +38,17 @@ export type SessionReply =
     | { readonly ok: true; readonly playerId: PlayerId; readonly sessionToken: string }
     | CommandError
 
-type Acknowledge = (result: CommandReply) => void
-type AcknowledgeSession = (result: SessionReply) => void
+export type Acknowledge = (result: CommandReply) => void
+export type AcknowledgeSession = (result: SessionReply) => void
 
 export interface ClientToServerEvents {
-    'room:create': (request: { readonly name: string }, ack: AcknowledgeSession) => void
-    'room:join': (
-        request: { readonly code: RoomCode; readonly name: string },
-        ack: AcknowledgeSession,
-    ) => void
+    'room:create': (request: CreateRoomRequest, ack: AcknowledgeSession) => void
+    'room:join': (request: JoinRoomRequest, ack: AcknowledgeSession) => void
     'room:leave': (ack: Acknowledge) => void
     'game:start': (ack: Acknowledge) => void
     'game:submit': (request: SubmitActionRequest, ack: Acknowledge) => void
     'game:rematch': (ack: Acknowledge) => void
-    'session:resume': (request: { readonly sessionToken: string }, ack: AcknowledgeSession) => void
+    'session:resume': (request: ResumeSessionRequest, ack: AcknowledgeSession) => void
 }
 
 export interface ServerToClientEvents {
